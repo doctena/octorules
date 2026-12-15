@@ -1,9 +1,9 @@
 {
-  "_generated_at": "2026-10-20T08:56:15Z",
+  "_generated_at": "2026-12-15T16:52:28Z",
   "_generator": "scripts/sync_cdn_ranges.py",
   "provider": "Azure Front Door",
   "version": {
-    "changeNumber": 422,
+    "changeNumber": 430,
     "cloud": "Public"
   },
   "cidrs": [

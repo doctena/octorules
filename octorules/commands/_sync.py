@@ -128,9 +128,10 @@ def _apply_custom_rulesets(
     scope: Scope,
     provider: BaseProvider,
 ) -> tuple[list[str], str | None]:
-    """Apply custom ruleset changes. Returns (synced_labels, error_msg).
+    """Apply custom ruleset creates and rule updates. Returns (synced_labels, error_msg).
 
-    Order: creates first, then rule updates, then deletes.
+    Order: creates first, then rule updates. Deletes are separate
+    (:func:`_delete_custom_rulesets`) because they must follow the phase writes.
     Each stage is parallelised via ``apply_parallel``; stages run sequentially
     so that creates complete before rule updates read ``ruleset_id``.
     """
@@ -182,7 +183,21 @@ def _apply_custom_rulesets(
 
         update_tasks.append((full_label, update_fn))
 
-    # Stage 3: Deletes last
+    return _run_staged_tasks(
+        [
+            (False, create_tasks),
+            (True, update_tasks),
+        ],
+        provider.max_workers,
+    )
+
+
+def _delete_custom_rulesets(
+    zp: ZonePlan,
+    scope: Scope,
+    provider: BaseProvider,
+) -> tuple[list[str], str | None]:
+    """Delete the custom rulesets the plan removes. Returns (synced_labels, error_msg)."""
     delete_tasks: list[tuple[str, Callable[[], None]]] = []
     for crp in zp.custom_ruleset_plans:
         if not crp.delete or not crp.ruleset_id:
@@ -197,14 +212,7 @@ def _apply_custom_rulesets(
 
         delete_tasks.append((full_label, del_fn))
 
-    return _run_staged_tasks(
-        [
-            (False, create_tasks),
-            (True, update_tasks),
-            (True, delete_tasks),
-        ],
-        provider.max_workers,
-    )
+    return _run_staged_tasks([(True, delete_tasks)], provider.max_workers)
 
 
 def _apply_lists(
@@ -212,11 +220,11 @@ def _apply_lists(
     scope: Scope,
     provider: BaseProvider,
 ) -> tuple[list[str], str | None]:
-    """Apply list changes. Returns (synced_labels, error_msg).
+    """Apply list creates, item updates and description updates. Returns (synced_labels, error_msg).
 
-    Order: creates first, then item updates, then description updates, then deletes.
-    Each stage is parallelised via ``apply_parallel``; stages run sequentially
-    so that creates complete before item updates read ``list_id``.
+    Deletes are separate (:func:`_delete_lists`) because they must follow the
+    phase writes. Each stage is parallelised via ``apply_parallel``; stages run
+    sequentially so that creates complete before item updates read ``list_id``.
     """
     # Stage 1: Creates (not collected -- setup only)
     create_tasks: _TaskList = []
@@ -241,7 +249,7 @@ def _apply_lists(
 
         create_tasks.append((full_label, create_fn))
 
-    # Stages 2-4 are built lazily because they read list_id values assigned
+    # Stages 2-3 are built lazily because they read list_id values assigned
     # by create tasks in stage 1.
 
     def _build_item_tasks() -> _TaskList:
@@ -288,32 +296,36 @@ def _apply_lists(
             tasks.append((full_label, desc_fn))
         return tasks
 
-    def _build_delete_tasks() -> _TaskList:
-        """Stage 4: Deletes last."""
-        tasks: _TaskList = []
-        for lp in zp.list_plans:
-            if not lp.delete or not lp.list_id:
-                continue
-            label = f"list:{lp.list_name}"
-            full_label = f"{zp.zone_name}/{label}"
-            log.info("  %s/%s: deleting list", zp.zone_name, label)
-
-            def del_fn(_lp=lp, _label=label) -> None:
-                provider.delete_list(scope, _lp.list_id)
-                log.info("  %s/%s: deleted", zp.zone_name, _label, extra={"color": "success"})
-
-            tasks.append((full_label, del_fn))
-        return tasks
-
     return _run_staged_tasks(
         [
             (False, create_tasks),
             (True, _build_item_tasks),
             (True, _build_desc_tasks),
-            (True, _build_delete_tasks),
         ],
         provider.max_workers,
     )
+
+
+def _delete_lists(
+    zp: ZonePlan,
+    scope: Scope,
+    provider: BaseProvider,
+) -> tuple[list[str], str | None]:
+    """Delete the lists the plan removes. Returns (synced_labels, error_msg)."""
+    tasks: _TaskList = []
+    for lp in zp.list_plans:
+        if not lp.delete or not lp.list_id:
+            continue
+        label = f"list:{lp.list_name}"
+        full_label = f"{zp.zone_name}/{label}"
+        log.info("  %s/%s: deleting list", zp.zone_name, label)
+
+        def del_fn(_lp=lp, _label=label) -> None:
+            provider.delete_list(scope, _lp.list_id)
+            log.info("  %s/%s: deleted", zp.zone_name, _label, extra={"color": "success"})
+
+        tasks.append((full_label, del_fn))
+    return _run_staged_tasks([(True, tasks)], provider.max_workers)
 
 
 def _apply_single_zone(
@@ -356,9 +368,6 @@ def _apply_single_zone(
             return zp.zone_name, all_synced, cr_error
 
     phases = zp.phase_plans
-    if not phases:
-        return zp.zone_name, all_synced, None
-
     max_w = provider.max_workers
 
     tasks: list[tuple[str, Callable[[], None]]] = []
@@ -415,9 +424,21 @@ def _apply_single_zone(
 
         tasks.append((full_label, fn))
 
-    phase_synced, phase_error = apply_parallel(tasks, max_w)
-    all_synced.extend(phase_synced)
-    return zp.zone_name, all_synced, phase_error
+    if tasks:
+        phase_synced, phase_error = apply_parallel(tasks, max_w)
+        all_synced.extend(phase_synced)
+        if phase_error:
+            return zp.zone_name, all_synced, phase_error
+
+    # Deletes last: a phase rule may still reference a removed rule group or
+    # list until the phase write above, and the API refuses to delete either
+    # while referenced. Rule groups first, since their rules may read a list.
+    for delete in (_delete_custom_rulesets, _delete_lists):
+        deleted, delete_error = delete(zp, scope, provider)
+        all_synced.extend(deleted)
+        if delete_error:
+            return zp.zone_name, all_synced, delete_error
+    return zp.zone_name, all_synced, None
 
 
 @dataclass

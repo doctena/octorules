@@ -526,7 +526,7 @@ class TestApplyLists:
         provider.poll_bulk_operation.assert_called_once_with(scope, "op-123")
 
     def test_apply_delete(self):
-        from octorules.commands import _apply_lists
+        from octorules.commands._sync import _delete_lists
 
         phase = self._make_list_phase()
         lp = ListPlan(
@@ -541,7 +541,7 @@ class TestApplyLists:
         provider = MagicMock()
         provider.SUPPORTS = frozenset({"lists", "custom_rulesets", "zone_discovery"})
 
-        synced, error = _apply_lists(zp, scope, provider)
+        synced, error = _delete_lists(zp, scope, provider)
         assert error is None
         assert len(synced) == 1
         provider.delete_list.assert_called_once_with(scope, "list-999")

@@ -5,16 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.37.1] - 2026-12-15
 
 ### Added
 - Python 3.15 support.
+
+### Changed
+- Refreshed the bundled CDN range snapshots (AWS CloudFront 248→252,
+  Bunny 907→953, Google Cloud 1128→1169, Google Front End 394→397 CIDRs).
+  All but Google Cloud are own-edge sets: `audit` may report a new
+  non-suppressible `cdn-ranges` error on an unchanged rule.
 
 ### Removed
 - Python 3.10 support (end of life). Python 3.11 or later is required.
 
 ### Fixed
 - YAML merge keys (`<<:`) in config and rules files load instead of failing with a constructor error.
+- `sync` deletes lists and custom rulesets after writing the phases, so
+  removing one together with the rule that references it no longer fails
+  (Cloudflare error 10041).
 
 ## [0.37.0] - 2026-10-20
 
